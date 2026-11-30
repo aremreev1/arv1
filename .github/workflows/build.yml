@@ -314,6 +314,7 @@ jobs:
       - name: Compile single arm64 iOS dylib (AR_IOS_VIP.dylib)
         run: |
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          mkdir -p build_objs
 
           INC_FLAGS=(
             "-IAR_IOS_VIP_Clean"
@@ -327,7 +328,11 @@ jobs:
             "-IAR_IOS_VIP_Clean/JRMemory.framework/Headers"
           )
 
-          SRC_FILES=(
+          OBJC_FILES=(
+            "AR_IOS_VIP_Clean/Dolphins/View/CustomView/UIView+YYAdd.m"
+          )
+
+          CXX_OBJCXX_FILES=(
             "AR_IOS_VIP_Clean/Dolphins/imgui/imgui.cpp"
             "AR_IOS_VIP_Clean/Dolphins/imgui/imgui_draw.cpp"
             "AR_IOS_VIP_Clean/Dolphins/imgui/imgui_tables.cpp"
@@ -339,7 +344,6 @@ jobs:
             "AR_IOS_VIP_Clean/Dolphins/utils/memory_tools.cpp"
             "AR_IOS_VIP_Clean/Dolphins/utils/module_tools.cpp"
             "AR_IOS_VIP_Clean/Dolphins/utils/log.mm"
-            "AR_IOS_VIP_Clean/Dolphins/View/CustomView/UIView+YYAdd.m"
             "AR_IOS_VIP_Clean/Dolphins/View/FloatView.mm"
             "AR_IOS_VIP_Clean/Dolphins/View/OverlayView.mm"
             "AR_IOS_VIP_Clean/Dolphins/Module/crossoffsets.mm"
@@ -347,6 +351,44 @@ jobs:
             "AR_IOS_VIP_Clean/Dolphins/Module/ViewModule.mm"
             "AR_IOS_VIP_Clean/Dolphins/Dolphins.mm"
           )
+
+          OBJ_FILES=()
+          idx=0
+
+          for f in "${OBJC_FILES[@]}"; do
+            obj="build_objs/obj_${idx}.o"
+            clang++ \
+              -x objective-c \
+              -arch arm64 \
+              -isysroot "$SDK_PATH" \
+              -miphoneos-version-min=15.0 \
+              -fobjc-arc \
+              -O2 \
+              -w \
+              "${INC_FLAGS[@]}" \
+              -c "$f" \
+              -o "$obj"
+            OBJ_FILES+=("$obj")
+            idx=$((idx + 1))
+          done
+
+          for f in "${CXX_OBJCXX_FILES[@]}"; do
+            obj="build_objs/obj_${idx}.o"
+            clang++ \
+              -arch arm64 \
+              -isysroot "$SDK_PATH" \
+              -miphoneos-version-min=15.0 \
+              -std=c++17 \
+              -fobjc-arc \
+              -fpermissive \
+              -O2 \
+              -w \
+              "${INC_FLAGS[@]}" \
+              -c "$f" \
+              -o "$obj"
+            OBJ_FILES+=("$obj")
+            idx=$((idx + 1))
+          done
 
           LIB_FLAGS=(
             "AR_IOS_VIP_Clean/Dolphins/lib/libdobby.a"
@@ -359,12 +401,7 @@ jobs:
             -arch arm64 \
             -isysroot "$SDK_PATH" \
             -miphoneos-version-min=15.0 \
-            -std=c++17 \
             -fobjc-arc \
-            -fpermissive \
-            -O2 \
-            -w \
-            "${INC_FLAGS[@]}" \
             -shared \
             -undefined dynamic_lookup \
             -framework Foundation \
@@ -380,7 +417,7 @@ jobs:
             -framework GLKit \
             -framework SystemConfiguration \
             -framework GameController \
-            "${SRC_FILES[@]}" \
+            "${OBJ_FILES[@]}" \
             "${LIB_FLAGS[@]}" \
             -o out_artifacts/AR_IOS_VIP.dylib
 
