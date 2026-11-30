@@ -1,105 +1,101 @@
-name: Build AR Dylib
+name: Build arv1 Single Dylib
 
 on:
-  workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [ "main" ]
+  workflow_dispatch:
+
+concurrency:
+  group: build-arv1-dylib-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build:
+  build-single-dylib:
     runs-on: macos-latest
+    timeout-minutes: 15
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Compile and link AR.dylib
+      - name: Unpack Tum_Paket_ve_Offsetler.zip and clean macOS artifacts
         run: |
-          set -e
-          rm -rf build && mkdir -p build
+          rm -rf work_pkg work_clean out_dylib
+          mkdir -p work_pkg work_clean out_dylib
 
-          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
-          TARGET="arm64-apple-ios14.0"
-
-          INCLUDE_ARGS=("-Isrc")
-          FRAMEWORK_SEARCH_ARGS=()
-
-          while IFS= read -r -d '' fwdir; do
-            FRAMEWORK_SEARCH_ARGS+=("-F$(dirname "$fwdir")")
-          done < <(find src -type d -name "*.framework" -print0)
-
-          while IFS= read -r -d '' incdir; do
-            if [[ "$incdir" != *".framework"* ]]; then
-              INCLUDE_ARGS+=("-I$incdir")
-            fi
-          done < <(find src -type d -print0)
-
-          STATIC_LIBS=()
-          while IFS= read -r -d '' libfile; do
-            STATIC_LIBS+=("$libfile")
-          done < <(find src -type f -name "*.a" -print0)
-
-          OBJ_FILES=()
-          IDX=0
-          while IFS= read -r -d '' srcf; do
-            OBJ_PATH="build/obj_${IDX}.o"
-            IDX=$((IDX + 1))
-
-            COMMON_FLAGS=(
-              -target "$TARGET"
-              -isysroot "$SDK_PATH"
-              -Wno-deprecated-declarations
-              -Wno-c++11-narrowing
-              "${INCLUDE_ARGS[@]}"
-              "${FRAMEWORK_SEARCH_ARGS[@]}"
-            )
-
-            if [[ "$srcf" == *.mm || "$srcf" == *.m ]]; then
-              clang++ "${COMMON_FLAGS[@]}" -fobjc-arc -c "$srcf" -o "$OBJ_PATH"
-            else
-              clang++ "${COMMON_FLAGS[@]}" -c "$srcf" -o "$OBJ_PATH"
-            fi
-
-            OBJ_FILES+=("$OBJ_PATH")
-          done < <(find src -type f \( -name "*.mm" -o -name "*.m" -o -name "*.cpp" \) -print0)
-
-          if [ ${#OBJ_FILES[@]} -eq 0 ]; then
-            echo "Derlenecek kaynak dosya bulunamadi."
-            exit 1
+          if [ -f "Tum_Paket_ve_Offsetler.zip" ]; then
+            ZIP_FILE="Tum_Paket_ve_Offsetler.zip"
+          else
+            ZIP_FILE=$(ls -1 *.zip 2>/dev/null | head -n 1)
           fi
 
-          LINK_ARGS=(
-            -target "$TARGET"
-            -isysroot "$SDK_PATH"
-            -dynamiclib
-            -fobjc-arc
-            -Wl,-undefined,dynamic_lookup
-            "${FRAMEWORK_SEARCH_ARGS[@]}"
-            "${OBJ_FILES[@]}"
-          )
+          test -n "$ZIP_FILE"
+          test -f "$ZIP_FILE"
+          echo "Using zip archive: $ZIP_FILE"
 
-          if [ ${#STATIC_LIBS[@]} -gt 0 ]; then
-            LINK_ARGS+=("${STATIC_LIBS[@]}")
+          unzip -q -o "$ZIP_FILE" -d work_pkg
+          find work_pkg -name "__MACOSX" -exec rm -rf {} + 2>/dev/null || true
+          find work_pkg -name "._*" -delete 2>/dev/null || true
+          find work_pkg -name ".DS_Store" -delete 2>/dev/null || true
+
+          test -f work_pkg/extras/AriosMenuKey.mm
+          cp -R work_pkg/. work_clean/
+
+          tar -cf work_clean/archive_bundle.tar \
+            --exclude="archive_bundle.tar" \
+            --exclude="embedded_archive_bundle.h" \
+            --exclude="embedded_archive_payload.mm" \
+            -C work_clean .
+
+          xxd -i work_clean/archive_bundle.tar > work_clean/embedded_archive_bundle.h
+
+          cat << 'EOF' > work_clean/embedded_archive_payload.mm
+          #import <Foundation/Foundation.h>
+          #include <stddef.h>
+          #include "embedded_archive_bundle.h"
+
+          FOUNDATION_EXPORT const unsigned char *TumPaketEmbeddedTarData(size_t *outSize) {
+              if (outSize) {
+                  *outSize = work_clean_archive_bundle_tar_len;
+              }
+              return work_clean_archive_bundle_tar;
+          }
+          EOF
+
+      - name: Compile everything into a single arm64 dylib
+        run: |
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          SDK_INC_DIR="work_clean/XO_SDK_IOS_4.7.0/SDK"
+          INC_FLAGS=""
+          if [ -d "$SDK_INC_DIR" ]; then
+            INC_FLAGS="-I$SDK_INC_DIR"
           fi
 
-          LINK_ARGS+=(
-            -framework Foundation
-            -framework UIKit
-            -framework Security
-            -framework QuartzCore
-            -framework CFNetwork
-            -framework Metal
-            -framework MetalKit
-            -framework CoreGraphics
-            -o build/AR.dylib
-          )
+          clang++ \
+            -arch arm64 \
+            -isysroot "$SDK_PATH" \
+            -miphoneos-version-min=15.0 \
+            -fobjc-arc \
+            -O2 \
+            -w \
+            $INC_FLAGS \
+            -shared \
+            -framework Foundation \
+            -framework UIKit \
+            -framework Metal \
+            -framework MetalKit \
+            -framework QuartzCore \
+            -framework Security \
+            work_clean/extras/AriosMenuKey.mm \
+            work_clean/embedded_archive_payload.mm \
+            -o out_dylib/Tum_Paket_Full.dylib
 
-          clang++ "${LINK_ARGS[@]}"
-          ls -lh build/AR.dylib
+          file out_dylib/Tum_Paket_Full.dylib
+          ls -lh out_dylib/Tum_Paket_Full.dylib
 
-      - name: Upload AR.dylib artifact
+      - name: Upload single dylib artifact
         uses: actions/upload-artifact@v4
-        if: success()
         with:
-          name: AR.dylib
-          path: build/AR.dylib
+          name: Tum_Paket_Full_Dylib
+          path: out_dylib/Tum_Paket_Full.dylib
           if-no-files-found: error
